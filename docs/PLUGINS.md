@@ -65,6 +65,8 @@ function past the runtime's replacement, use `call` with the address from `guest
 
 - Guest code may only be called on a guest thread: in an override, in `on_guest_frame`, in `on_module_loaded`. A thread
   of the plugin's own hands its work over to one of these.
+- Reach guest memory through `nx_guest_ptr(api, address)`, and the stack pointer through `sp_get` and `sp_set`: neither
+  has to be where this runtime keeps it when another one offers the same API.
 - Look at `unwinding` after every call into guest code.
 - Do not throw C++ exceptions or panic out of a callback.
 - A module that is loaded again is a new one: repeat `override_address` in `on_module_loaded`.

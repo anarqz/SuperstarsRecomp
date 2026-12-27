@@ -245,8 +245,9 @@ int main(int argc, char** argv) {
         CHECK(probe_result(probe) == round);
     }
 
+    cpu().x[31] = 0x5000;
     nx::plugins::guest_frame(cpu(), 7);
-    CHECK(cpu().x[1] == 1);
+    CHECK(cpu().x[1] == 1 && cpu().x[31] == 0x5000);
     nx::plugins::on_exit();
     nx::plugins::on_exit();  // once only
     std::ifstream settings(root / "mod-settings" / "probe.ini");

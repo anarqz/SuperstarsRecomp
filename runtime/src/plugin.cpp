@@ -275,6 +275,9 @@ NxCpu* api_current_cpu() {
     return reinterpret_cast<NxCpu*>(c);
 }
 
+uint64_t api_sp_get(const NxCpu* c) { return cpu(c).x[31]; }
+void api_sp_set(NxCpu* c, uint64_t sp) { cpu(c).x[31] = sp; }
+
 int api_vreg_get(const NxCpu* c, int n, void* out16) {
     if (!c || !out16 || n < 0 || n > 31) return 0;
     std::memcpy(out16, &cpu(c).v[n], 16);
@@ -297,6 +300,7 @@ NxPluginApi make_api(const Plugin& p) {
     a.mod_name = p.mod.c_str();
     a.mod_dir = p.dir.c_str();
     a.data_dir = g_data_dir.c_str();
+    a.guest_base = 0;  // guest addresses are host addresses here
     a.log = api_log;
     a.notice = api_notice;
     a.setting_get = api_setting_get;
@@ -315,6 +319,8 @@ NxPluginApi make_api(const Plugin& p) {
     a.call_original = api_call_original;
     a.unwinding = api_unwinding;
     a.current_cpu = api_current_cpu;
+    a.sp_get = api_sp_get;
+    a.sp_set = api_sp_set;
     a.vreg_get = api_vreg_get;
     a.vreg_set = api_vreg_set;
     return a;

@@ -35,16 +35,14 @@ extern "C" {
 // Whether the runtime's table reaches `entry` (always true for what version 1 has).
 #define NX_PLUGIN_HAS(api, entry) ((api)->size >= offsetof(NxPluginApi, entry) + sizeof((api)->entry))
 
-// The guest CPU, as far as a plugin sees it. Arguments in x[0..7], integer result in x[0], return address in x[30],
-// stack pointer in x[31]. The vector registers: vreg_get and vreg_set.
+// The guest CPU, as far as a plugin sees it. Arguments in x[0..7], integer result in x[0], return address in x[30].
+// x[31] is reserved: what it holds depends on the runtime. The stack pointer: sp_get and sp_set. The vector registers:
+// vreg_get and vreg_set.
 typedef struct NxCpu {
     uint64_t x[32];
 } NxCpu;
 
 typedef void (*NxGuestFn)(NxCpu *c);
-
-// Guest addresses are host addresses.
-static inline void *nx_guest_ptr(uint64_t guest) { return (void *)(uintptr_t)guest; }
 
 typedef struct NxPluginApi NxPluginApi;
 
@@ -60,6 +58,7 @@ struct NxPluginApi {
     const char *mod_name;         // the mod's folder name
     const char *mod_dir;          // the mod's folder
     const char *data_dir;         // the player's data folder (saves, settings, mods)
+    uint64_t guest_base;          // the host address of guest address 0; use nx_guest_ptr
 
     // ---- any time, any thread. `api` is this plugin's own table, as handed to nx_plugin_init
     void (*log)(const NxPluginApi *api, const char *fmt, ...);  // a line in nx.log, tagged with the mod's name
@@ -103,10 +102,17 @@ struct NxPluginApi {
     // without calling guest code or changing c.
     int (*unwinding)(const NxCpu *c);
     NxCpu *(*current_cpu)(void);  // the calling guest thread's, NULL on any other thread
+    uint64_t (*sp_get)(const NxCpu *c);
+    void (*sp_set)(NxCpu *c, uint64_t sp);  // 16-byte aligned; put it back before returning
     // v0..v31, 16 bytes each, low lane first. 1 done, 0 when n is out of range.
     int (*vreg_get)(const NxCpu *c, int n, void *out16);
     int (*vreg_set)(NxCpu *c, int n, const void *in16);
 };
+
+// The host pointer to a guest address.
+static inline void *nx_guest_ptr(const NxPluginApi *api, uint64_t guest) {
+    return (void *)(uintptr_t)(api->guest_base + guest);
+}
 
 #ifdef __cplusplus
 }

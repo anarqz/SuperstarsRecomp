@@ -48,6 +48,10 @@ static void on_guest_frame(NxCpu *c, uint64_t frame, void *user) {
     float out[4] = {0};
     c->x[1] = frame == 7 && api->current_cpu() == c && api->vreg_set(c, 3, in) && api->vreg_get(c, 3, out) &&
               !memcmp(in, out, sizeof in) && !api->vreg_get(c, 32, out);
+    const uint64_t sp = api->sp_get(c);
+    api->sp_set(c, sp - 32);
+    c->x[1] = c->x[1] && sp == 0x5000 && api->sp_get(c) == sp - 32;
+    api->sp_set(c, sp);
 }
 
 static void on_exit_game(void *user) {
@@ -74,7 +78,7 @@ static int settings_ok(void) {
 static int memory_ok(void) {
     const uint64_t a = api->guest_alloc(100);
     if (!a || (a & 0xFFF) || api->guest_alloc(0) || api->guest_alloc((size_t)1 << 40)) return 0;
-    memset(nx_guest_ptr(a), 1, 100);
+    memset(nx_guest_ptr(api, a), 1, 100);
     return 1;
 }
 
