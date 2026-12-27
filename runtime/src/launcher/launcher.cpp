@@ -43,6 +43,7 @@
 #include "overlay/overlay_internal.h"
 #include "overlay/overlay_ui.h"
 #include "platform.h"
+#include "plugin.h"
 #include "user_profiles.h"
 #include "profile_image.h"
 
@@ -380,6 +381,7 @@ private:
 struct Mod {
     std::string name;  // without the '-'
     bool on;
+    bool code, code_allowed;  // it brings a native plugin (plugin.h), and the player lets it run
 };
 
 std::vector<Mod> list_mods() {
@@ -390,7 +392,8 @@ std::vector<Mod> list_mods() {
         std::string n = str(e.path().filename());
         if (n.empty() || n[0] == '.') continue;  // skip hidden dirs (e.g. .staging)
         bool on = n.rfind('-', 0) != 0;
-        out.push_back({on ? n : n.substr(1), on});
+        const std::string name = on ? n : n.substr(1);
+        out.push_back({name, on, plugins::has_code(name), plugins::allowed(name)});
     }
     std::sort(out.begin(), out.end(), [](const Mod& a, const Mod& b) { return a.name < b.name; });
     return out;
@@ -2027,6 +2030,16 @@ void page_mods() {
                          "Applies the next time the game starts.") &&
             set_mod(m, on))
             m.on = on;
+        if (!m.code) continue;
+        bool allow = m.code_allowed;
+        if (rows::toggle((m.name + (pt ? ": executar código" : ": run its code")).c_str(), &allow, false,
+                         pt ? "Este mod traz um programa próprio (plugin). Ligado, ele roda com os mesmos acessos que "
+                              "você tem neste PC: permita apenas mods em que você confia. Vale na próxima vez que o "
+                              "jogo abrir."
+                            : "This mod brings a program of its own (a plugin). When on, it runs with the same access to "
+                              "this PC as you have: allow only mods you trust. Applies the next time the game starts.") &&
+            plugins::set_allowed(m.name, allow))
+            m.code_allowed = allow;
     }
     const std::string ws_status = workshop::status_banner();
     if (!ws_status.empty()) {

@@ -117,6 +117,19 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(fiber_longjmp_test tests/fiber_longjmp_test.cpp runtime/src/svc_fiber.cpp)
     target_include_directories(fiber_longjmp_test PRIVATE runtime/include)
     add_test(NAME fiber_longjmp COMMAND fiber_longjmp_test)
+    # Native plugins (docs/PLUGINS.md): the real loader and two builds of a plugin that uses the whole table.
+    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(probe plugin_probe plugin_probe_declines)
+            add_library(${probe} MODULE tests/plugin_probe.c)
+            target_include_directories(${probe} PRIVATE runtime/include)
+            set_target_properties(${probe} PROPERTIES PREFIX "")
+        endforeach()
+        target_compile_definitions(plugin_probe_declines PRIVATE PROBE_DECLINES)
+        add_executable(plugin_test tests/plugin_test.cpp runtime/src/plugin.cpp runtime/src/loader.cpp)
+        target_include_directories(plugin_test PRIVATE runtime/include runtime/src "${NX_VULKAN_SDK}/Include")
+        target_link_libraries(plugin_test PRIVATE ${CMAKE_DL_LIBS})
+        add_test(NAME plugin COMMAND plugin_test $<TARGET_FILE:plugin_probe> $<TARGET_FILE:plugin_probe_declines>)
+    endif()
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import fontTools" RESULT_VARIABLE NX_FONTTOOLS_MISSING
@@ -288,6 +301,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/crash_recovery.cpp
     runtime/src/discord_rpc.cpp
     runtime/src/loader.cpp
+    runtime/src/plugin.cpp
     runtime/src/memory.cpp
     runtime/src/kernel.cpp
     runtime/src/kernel_watch.cpp

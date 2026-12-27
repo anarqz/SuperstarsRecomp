@@ -24,6 +24,7 @@
 #include "nvn/nvn_ultrawide.h"
 #include "nvn/nvn_vk.h"
 #include "platform.h"
+#include "plugin.h"
 
 namespace nx {
 
@@ -49,6 +50,12 @@ std::unordered_map<std::string, HleFn>& registry() {
     static std::unordered_map<std::string, HleFn> r;
     return r;
 }
+
+struct Override {
+    HleFn fn;
+    size_t references = 0;  // linked to it so far
+};
+std::unordered_map<std::string, Override> g_overrides;  // plugins': filled before the modules load, fixed afterwards
 
 thread_local const char* t_missing_name = nullptr;
 
@@ -305,9 +312,15 @@ void fatal(const char* fmt, ...) {
 
 HleRegistrar::HleRegistrar(const char* name, HleFn fn) { registry()[name] = fn; }
 
-HleFn hle_lookup(const char* name) {
+static HleFn registered_hle(const char* name) {
     auto it = registry().find(name);
     return it == registry().end() ? nullptr : it->second;
+}
+
+HleFn hle_lookup(const char* name) {
+    if (!g_overrides.empty())
+        if (auto it = g_overrides.find(name); it != g_overrides.end()) return it->second.fn;
+    return registered_hle(name);
 }
 
 static void missing_stub(CPU& c) {
@@ -334,6 +347,38 @@ uint64_t hle_address_or(const char* name, HleFn fallback) {
 uint64_t hle_address(const char* name) { return hle_address_or(name, missing_stub); }
 
 const char* hle_current_name() { return t_missing_name; }
+
+static void run_hle(CPU& c, const char* name, HleFn fn) {
+    const char* prev = t_missing_name;
+    t_missing_name = name;
+    fn(c);
+    t_missing_name = prev;
+}
+
+// ---- plugin overrides -----------------------------------------------------------------------------------------
+
+void override_symbol(const std::string& name, HleFn fn) {
+    if (g_overrides.count(name)) log("plugin: %s was overridden already: the later plugin has it", name.c_str());
+    g_overrides[name].fn = fn;
+    if (auto it = g_thunk_by_name.find(name); it != g_thunk_by_name.end())  // its address was handed out already
+        g_thunks[(it->second - kThunkBase) / 16].fn = fn;
+}
+
+void call_without_overrides(CPU& c, const char* name) {
+    if (HleFn fn = registered_hle(name))
+        run_hle(c, name, fn);
+    else if (uint64_t addr = find_symbol(name))
+        call(c, addr);
+    else
+        run_hle(c, name, missing_stub);
+}
+
+// The link of `name` goes to an HLE or an override (counted: an override nothing refers to never runs).
+static bool links_to_hle(const char* name) {
+    if (!g_overrides.empty())
+        if (auto it = g_overrides.find(name); it != g_overrides.end()) it->second.references++;
+    return hle_lookup(name) != nullptr;
+}
 
 // ---- dispatch -------------------------------------------------------------------------------------------------
 
@@ -612,10 +657,7 @@ void call(CPU& c, uint64_t t) {
     if (off < kThunkSize && off / 16 < g_thunks.size()) {
         const Thunk& th = g_thunks[off / 16];
         if (g_trace) log("hle %s", th.name.c_str());
-        const char* prev = t_missing_name;
-        t_missing_name = th.name.c_str();
-        th.fn(c);
-        t_missing_name = prev;
+        run_hle(c, th.name.c_str(), th.fn);
         return;
     }
     for (uint64_t fp = c.x[29], k = 0; k < 16 && fp && (fp & 7) == 0 && fp >= kModuleBase; ++k) {
@@ -651,6 +693,26 @@ void trace_sp(CPU& c, uint64_t pc) {
 uint64_t find_symbol(const char* name) {
     auto it = g_exports.find(name);
     return it == g_exports.end() ? 0 : it->second;
+}
+
+uint64_t hook_address(uint64_t addr, HleFn fn) {
+    std::lock_guard lk(g_mod_lock);
+    const size_t n = g_fast_count.load(std::memory_order_acquire);
+    for (size_t k = 0; k < n; k++) {
+        const FastSlot* s = g_fast[k].load(std::memory_order_acquire);
+        if (!s || addr - s->lm.base >= s->text_size) continue;
+        Fn* entry = &s->lm.table[(addr - s->lm.base) >> 2];
+        const Fn before = *entry;
+        if (!before || (addr & 3)) return 0;
+        // A thunk of its own for what ran before; the same one when the same function is hooked again (an NRO reload).
+        char name[96];
+        std::snprintf(name, sizeof name, "original:%s+%llx:%p", s->lm.info->name,
+                      (unsigned long long)(addr - s->lm.base), reinterpret_cast<void*>(before));
+        const uint64_t original = hle_address_or(name, before);
+        __atomic_store_n(entry, fn, __ATOMIC_RELEASE);
+        return original;
+    }
+    return 0;
 }
 
 void load_modules(const ModuleInfo* const* mods, size_t count, const std::string& data_dir) {
@@ -735,7 +797,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
             const Symbol& s = mi->symbols[r.sym];
             uint64_t target = 0;
             if (s.type == 2 || s.imported) {
-                if (hle_lookup(s.name)) {
+                if (links_to_hle(s.name)) {
                     target = hle_address(s.name);
                     hle++;
                 }
@@ -754,6 +816,9 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
         }
     }
     log("linked: %zu to HLE, %zu across modules, %zu unresolved", hle, linked, missing);
+    for (const auto& [name, o] : g_overrides)
+        log("plugin: override %s: %zu references%s", name.c_str(), o.references,
+            o.references ? "" : " so far (a module loaded later may have some)");
     init_mps_uw_culling();
     init_mps_physx_guards();
 }
@@ -958,7 +1023,7 @@ uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, u
                 linked++;
             }
             if (!target && (s.type == 2 || s.imported)) {
-                if (hle_lookup(s.name)) {
+                if (links_to_hle(s.name)) {
                     target = hle_address(s.name);
                     hle++;
                 }
@@ -987,6 +1052,8 @@ uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, u
             (unsigned long long)dt_init, (unsigned long long)dt_fini, (unsigned long long)mi->init_count);
     }
 
+    plugins::module_loaded(mi->name, slot_base, total_size);
+
     // Run DT_INIT (which calls __nnmusl_init_dso and then init_array on Switch NROs),
     // falling back to manual init_array if DT_INIT is absent.
     uint64_t dt_init = 0;
@@ -1008,6 +1075,17 @@ uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, u
         }
     }
     return slot_base;
+}
+
+uint64_t module_base(const char* name) {
+    std::lock_guard lk(g_mod_lock);
+    for (const LoadedModule& m : g_modules) {
+        if (std::strcmp(m.info->name, name) != 0) continue;
+        const bool unloaded = std::any_of(g_retired_nros.begin(), g_retired_nros.end(),
+                                          [&](const DynamicNroRecord& r) { return r.base == m.base; });
+        if (!unloaded) return m.base;
+    }
+    return 0;
 }
 
 void unload_dynamic_module(CPU& c, uint64_t base) {

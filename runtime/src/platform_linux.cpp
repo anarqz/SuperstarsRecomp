@@ -60,6 +60,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include "overlay/overlay.h"
 #include "platform.h"
 #include "platform_linux.h"
+#include "plugin.h"
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
@@ -186,6 +187,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
 
 void exit_thread() { pthread_exit(nullptr); }
 void exit_process(int code) {
+    if (code == 0) nx::plugins::on_exit();
     if (code == 0) nx::crash_recovery::on_clean_exit();
     nx::nvn::flush_pipeline_cache();
     _exit(code);

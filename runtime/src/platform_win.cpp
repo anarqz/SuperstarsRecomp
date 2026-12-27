@@ -57,6 +57,7 @@ static inline std::filesystem::path nx_u8path(std::string_view s) { return std::
 #include "gamepad_style.h"
 #include "switch2/switch2.h"
 #include "platform.h"
+#include "plugin.h"
 
 namespace nx {
 HWND g_window = nullptr;
@@ -303,6 +304,7 @@ void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
 
 void exit_thread() { ExitThread(0); }
 void exit_process(int code) {
+    if (code == 0) nx::plugins::on_exit();
     if (code == 0) nx::crash_recovery::on_clean_exit();
     nx::nvn::flush_pipeline_cache();
     std::fflush(stderr);  // log_line buffers redirected stderr to avoid periodic render-thread stalls.
@@ -2614,6 +2616,7 @@ int main() {
     } catch (const std::exception& e) {
         nx::fatal("host exception: %s", e.what());
     }
+    nx::plugins::on_exit();
     nx::crash_recovery::on_clean_exit();
     return 0;
 }

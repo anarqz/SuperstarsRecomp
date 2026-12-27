@@ -89,6 +89,7 @@ void load_modules(const ModuleInfo* const* mods, size_t count, const std::string
 uint64_t load_dynamic_module(CPU& c, const ModuleInfo* mi, uint64_t* base_ptr, uint64_t image_src, uint64_t image_size);
 void unload_dynamic_module(CPU& c, uint64_t base);
 uint64_t find_symbol(const char* name);  // 0 when not found
+uint64_t module_base(const char* name);  // "main", "sdk", a loaded NRO's name; 0 when not loaded
 const LoadedModule* module_at(uint64_t addr);
 std::string describe(uint64_t addr);  // "sdk+0x1234 (symbol+0x10)"
 
@@ -106,6 +107,15 @@ uint64_t hle_address(const char* name);  // thunk address; unknown names get a l
 uint64_t hle_address_or(const char* name, HleFn fallback);  // unknown names get `fallback`
 const char* hle_current_name();  // inside an HLE function: the name its thunk was made for
 HleFn hle_lookup(const char* name);
+
+// Plugins (plugin.cpp). Before load_modules: references to `name` go to fn instead of the HLE or the game's function.
+void override_symbol(const std::string& name, HleFn fn);
+// Calls what `name` is without overrides: the HLE when there is one, else the game's function.
+void call_without_overrides(CPU& c, const char* name);
+// Indirect calls to the function starting at addr go to fn. Returns an address that calls what ran before, 0 when no
+// function starts there.
+uint64_t hook_address(uint64_t addr, HleFn fn);
+
 // Player 1's buttons (NpadButton bits) as the game last read them through hid: after the overlay and remapping took
 // what they use, so what the game itself sees. 0 before the first read.
 uint64_t hid_buttons();

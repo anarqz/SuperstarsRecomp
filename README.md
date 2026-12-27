@@ -50,6 +50,7 @@ No emulator, no JIT overhead — just native PC execution with crisp high-resolu
 - **Linux & Steam Deck Native Support**
   - Official **AppImage** and portable **`.tar.gz`** releases with bundled SDL3.
   - Automatic **Steam Deck / Gamescope** `1280×800` fullscreen detection and dedicated **Steam Deck (800p)** preset.
+- **Native Plugins (Windows & Linux):** Mods can bring code of their own, which runs only after you allow it. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Dynamic Controls & Quality-of-Life**
   - **Real-Time Dynamic Button Prompts (in-game, launcher, and F1 overlay):** Crisp vector/Nunito ExtraBold **Nintendo**, **Xbox**, **PlayStation** (with DualSense HD Rumble, `+`/`-`, `L3`/`R3`), and **Keyboard** glyphs that switch automatically on the fly as soon as you press a key or controller button.
   - **4-Player Local Multiplayer:** Interactive visual controller mapper in `F1 → Controls`, plug-and-play SDL3 gamepads, and **Keyboard as Player 1** + controllers starting at Player 2.

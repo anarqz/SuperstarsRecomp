@@ -37,6 +37,7 @@
 #include "overlay/overlay_internal.h"
 #include "overlay/overlay_ui.h"
 #include "platform.h"
+#include "plugin.h"
 #include "profile_image.h"
 #endif
 
@@ -1116,6 +1117,7 @@ bool consume_mods_dirty() {
 bool remove_installed_mod(const std::string& name) {
     std::string err;
     const bool ok = remove_mod_from_dir(mods_dir_path(), name, err);
+    if (ok) plugins::set_allowed(name, false);  // another mod of this name asks again
     auto& st = state();
     std::lock_guard lk(st.lock);
     st.is_error = !ok;

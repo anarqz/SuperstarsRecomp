@@ -18,6 +18,7 @@
 #include "launcher/launcher.h"
 #endif
 #include "platform.h"
+#include "plugin.h"
 
 namespace nx {
 
@@ -183,7 +184,9 @@ void boot() {
     if (game_lib().subsdk0) mods[mod_count++] = game_lib().subsdk0;
     if (game_lib().subsdk1) mods[mod_count++] = game_lib().subsdk1;
     mods[mod_count++] = &sdk_module();
+    plugins::load();
     load_modules(mods, mod_count, plat::data_root() + "/analysis");
+    plugins::game_loaded();
 
     uint64_t tdata = 0, tdata_end = 0;
     if (tdata_range(main_module(), tdata, tdata_end) && tdata_end > tdata) {

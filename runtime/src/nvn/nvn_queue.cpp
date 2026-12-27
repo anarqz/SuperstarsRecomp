@@ -22,6 +22,7 @@
 #include "platform.h"
 #include "frametrace.h"
 #include "play.h"
+#include "plugin.h"
 #include <nx/game.h>
 
 namespace nx {
@@ -543,6 +544,7 @@ void QueuePresentTexture(CPU& c) {
     }());
     g_frame++;
     play::frame();  // probe, anchors, scanner steps (play.cpp)
+    plugins::guest_frame(c, n);
 }
 
 // (NVNwindow*, int x, int y, int width, int height): the part of the window textures shown. In handheld mode
