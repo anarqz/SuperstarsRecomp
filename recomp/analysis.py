@@ -125,8 +125,9 @@ def analyze(m, log=print):
             t = _imm(IMM.search(op).group(1))
             if t0 <= t < text_end and t in insns:
                 entries.add(t) if _looks_like_code_pointer(an, a, t) else None
-    entries.add(t0) if t0 in insns else None
     fde_bounds = {f.start: f.start + f.size for f in fdes}
+    entries |= _adrp_code_pointers(an, fdes)
+    entries.add(t0) if t0 in insns else None
     log(f"  seeds: {len(fdes)} FDE, {len(an.plt)} PLT stubs, {len(entries)} entries")
 
     # Fixpoint: build ranges, resolve jump tables, promote out-of-range branch targets to entries.
@@ -173,6 +174,35 @@ def _looks_like_code_pointer(an, a, t):
         if mn == "add" and "lsl #2" in op:
             return False
     return True
+
+
+def _adrp_code_pointers(an, fdes):
+    """Functions without an FDE whose address is only ever taken with adrp + add (a callback handed to another
+    function), such as those of the libcurl in Mario Party Superstars' main. Only an address that nothing falls
+    through to: anything else is a label inside a function."""
+    t0, tn = an.module.text
+    fde_starts = [f.start for f in fdes]
+    out = set()
+    for a, (mn, op) in an.insns.items():
+        if mn != "adrp":
+            continue
+        reg, page = _ops(op)[0], _imm(IMM.search(op).group(1))
+        if not (t0 - 0x1000 < page < t0 + tn):
+            continue
+        for k in range(1, 12):
+            mn, op = an.insns.get(a + 4 * k, ("", ""))
+            ops = _ops(op)
+            if mn == "add" and len(ops) == 3 and ops[1] == reg and ops[2].startswith("#") and "lsl" not in ops[2]:
+                t = page + _imm(ops[2][1:])
+                j = bisect.bisect_right(fde_starts, t) - 1
+                in_fde = j >= 0 and t < fdes[j].start + fdes[j].size
+                before = an.insns.get(t - 4, ("", ""))[0]
+                if t in an.insns and not in_fde and before in ("ret", "b", "br", "brk", "udf", "nop", ""):
+                    out.add(t)
+                break
+            if mn in ("b", "br", "ret") or (ops and mn not in NO_DEST and _regno(ops[0]) == _regno(reg)):
+                break
+    return out
 
 
 def _ranges(an, entries, fdes, fde_bounds):

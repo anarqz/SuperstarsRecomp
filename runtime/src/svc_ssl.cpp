@@ -32,24 +32,25 @@ namespace nx {
 
 namespace {
 
-constexpr uint32_t kSslModule = 123u;
-constexpr uint32_t kSslWouldBlock = (kSslModule << 9) | 204u;
-constexpr uint32_t kSslIoError = (kSslModule << 9) | 205u;
-constexpr uint32_t kSslInvalidState = (kSslModule << 9) | 103u;
+constexpr uint32_t kSslModule = 123u;  // a result is its description << 9 | its module
+constexpr uint32_t kSslWouldBlock = (204u << 9) | kSslModule;
+constexpr uint32_t kSslIoError = (205u << 9) | kSslModule;
+constexpr uint32_t kSslInvalidState = (103u << 9) | kSslModule;
 
 #if defined(_WIN32)
 // Build SECBUFFER_APPLICATION_PROTOCOLS buffer for Schannel ALPN negotiation.
 std::vector<uint8_t> build_alpn_buffer(const std::string& proto) {
-    // SEC_APPLICATION_PROTOCOL_LIST: ProtocolListId (u32), ProtocolListSize (u16), byte[len+1]
-    const uint16_t list_bytes = uint16_t(1 + proto.size());
-    std::vector<uint8_t> buf(sizeof(uint32_t) + sizeof(uint16_t) + list_bytes, 0);
-    // ExtensionType = SecApplicationProtocolNegotiationExt_ALPN (2)
-    uint32_t ext_id = SecApplicationProtocolNegotiationExt_ALPN;
-    uint16_t list_size = list_bytes;
-    std::memcpy(buf.data(), &ext_id, 4);
-    std::memcpy(buf.data() + 4, &list_size, 2);
-    buf[6] = uint8_t(proto.size());
-    std::memcpy(buf.data() + 7, proto.data(), proto.size());
+    // SEC_APPLICATION_PROTOCOLS: ProtocolListsSize (u32), the size of all that follows; then one
+    // SEC_APPLICATION_PROTOCOL_LIST: ProtoNegoExt (u32), ProtocolListSize (u16), and each name after its length (u8).
+    const uint16_t list_size = uint16_t(1 + proto.size());
+    const uint32_t ext_id = SecApplicationProtocolNegotiationExt_ALPN;
+    const uint32_t lists_size = uint32_t(sizeof(ext_id) + sizeof(list_size) + list_size);
+    std::vector<uint8_t> buf(sizeof(lists_size) + lists_size, 0);
+    std::memcpy(buf.data(), &lists_size, 4);
+    std::memcpy(buf.data() + 4, &ext_id, 4);
+    std::memcpy(buf.data() + 8, &list_size, 2);
+    buf[10] = uint8_t(proto.size());
+    std::memcpy(buf.data() + 11, proto.data(), proto.size());
     return buf;
 }
 #else
@@ -120,7 +121,8 @@ struct SslConnectionState {
     int32_t fd = -1;
     std::string host;
     uint32_t verify_opt = 1;
-    uint32_t io_mode = 2;  // 1 = NonBlocking, 2 = Blocking
+    uint32_t io_mode = 1;  // 1 = Blocking, 2 = NonBlocking
+    bool nonblocking() const { return io_mode == 2; }
     uint32_t session_cache_mode = 0;
     uint32_t renegotiation_mode = 0;
     std::string alpn_proto = "h2";
@@ -171,6 +173,11 @@ struct SslConnectionState {
         return alpn_proto.empty() ? "http/1.1" : alpn_proto;
     }
 
+    static uint32_t handshake_failed(const char* where, long code) {
+        log("ssl: TLS handshake failed: %s (%#lx)", where, (unsigned long)code);
+        return kSslIoError;
+    }
+
     uint32_t do_handshake() {
         if (handshake_done) return 0;
         SOCKET s = native_sock();
@@ -182,10 +189,10 @@ struct SslConnectionState {
             sc.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT;
             sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_USE_STRONG_CRYPTO;
             TimeStamp ts{};
-            if (AcquireCredentialsHandleW(nullptr, const_cast<SEC_WCHAR*>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND,
-                                          nullptr, &sc, nullptr, nullptr, &cred, &ts) != SEC_E_OK) {
-                return kSslIoError;
-            }
+            const SECURITY_STATUS st = AcquireCredentialsHandleW(nullptr, const_cast<SEC_WCHAR*>(UNISP_NAME_W),
+                                                                 SECPKG_CRED_OUTBOUND, nullptr, &sc, nullptr, nullptr,
+                                                                 &cred, &ts);
+            if (st != SEC_E_OK) return handshake_failed("no credentials", st);
             has_cred = true;
         }
 
@@ -219,7 +226,7 @@ struct SslConnectionState {
                         int n = ::send(s, p, rem, 0);
                         if (n <= 0) {
                             FreeContextBuffer(out_buf.pvBuffer);
-                            return kSslIoError;
+                            return handshake_failed("send", WSAGetLastError());
                         }
                         p += n;
                         rem -= n;
@@ -230,7 +237,7 @@ struct SslConnectionState {
                     handshake_done = true;
                     break;
                 }
-                if (st != SEC_I_CONTINUE_NEEDED) return kSslIoError;
+                if (st != SEC_I_CONTINUE_NEEDED) return handshake_failed("refused", st);
             }
 
             if (enc_in.empty()) {
@@ -238,9 +245,9 @@ struct SslConnectionState {
                 int n = ::recv(s, reinterpret_cast<char*>(tmp), sizeof(tmp), 0);
                 if (n < 0) {
                     if (WSAGetLastError() == WSAEWOULDBLOCK) return kSslWouldBlock;
-                    return kSslIoError;
+                    return handshake_failed("receive", WSAGetLastError());
                 }
-                if (n == 0) return kSslIoError;
+                if (n == 0) return handshake_failed("the server closed the connection", 0);
                 enc_in.insert(enc_in.end(), tmp, tmp + n);
             }
 
@@ -264,7 +271,7 @@ struct SslConnectionState {
                     int n = ::send(s, p, rem, 0);
                     if (n <= 0) {
                         FreeContextBuffer(out_buf.pvBuffer);
-                        return kSslIoError;
+                        return handshake_failed("send", WSAGetLastError());
                     }
                     p += n;
                     rem -= n;
@@ -277,9 +284,9 @@ struct SslConnectionState {
                 int n = ::recv(s, reinterpret_cast<char*>(tmp), sizeof(tmp), 0);
                 if (n < 0) {
                     if (WSAGetLastError() == WSAEWOULDBLOCK) return kSslWouldBlock;
-                    return kSslIoError;
+                    return handshake_failed("receive", WSAGetLastError());
                 }
-                if (n == 0) return kSslIoError;
+                if (n == 0) return handshake_failed("the server closed the connection", 0);
                 enc_in.insert(enc_in.end(), tmp, tmp + n);
                 continue;
             }
@@ -296,7 +303,7 @@ struct SslConnectionState {
                 handshake_done = true;
                 break;
             }
-            if (st != SEC_I_CONTINUE_NEEDED) return kSslIoError;
+            if (st != SEC_I_CONTINUE_NEEDED) return handshake_failed("refused", st);
         }
 
         QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes);
@@ -312,32 +319,71 @@ struct SslConnectionState {
         return 0;
     }
 
+    // Adds what arrived to enc_in. False when nothing did: `out_res` says why, and is 0 when the peer closed.
+    bool receive(SOCKET s, uint32_t& out_res) {
+        if (nonblocking()) {
+            pollfd pfd{s, POLLIN, 0};
+            if (WSAPoll(&pfd, 1, 0) == 0) {
+                out_res = kSslWouldBlock;
+                return false;
+            }
+        }
+        uint8_t tmp[16384];
+        const int n = ::recv(s, reinterpret_cast<char*>(tmp), sizeof(tmp), 0);
+        if (n < 0) out_res = WSAGetLastError() == WSAEWOULDBLOCK ? kSslWouldBlock : kSslIoError;
+        if (n > 0) enc_in.insert(enc_in.end(), tmp, tmp + n);
+        return n > 0;
+    }
+
+    // A handshake message after the handshake (a TLS 1.3 session ticket or key update, a TLS 1.2 renegotiation):
+    // DecryptMessage leaves it in enc_in for InitializeSecurityContext, which leaves there what follows it.
+    bool late_handshake(SOCKET s) {
+        SecBuffer in_bufs[2] = {
+            {DWORD(enc_in.size()), SECBUFFER_TOKEN, enc_in.data()},
+            {0, SECBUFFER_EMPTY, nullptr},
+        };
+        SecBufferDesc in_desc{SECBUFFER_VERSION, 2, in_bufs};
+        SecBuffer out_buf{0, SECBUFFER_TOKEN, nullptr};
+        SecBufferDesc out_desc{SECBUFFER_VERSION, 1, &out_buf};
+        const DWORD flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
+                            ISC_REQ_EXTENDED_ERROR | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM |
+                            ISC_REQ_MANUAL_CRED_VALIDATION;
+        DWORD out_flags = 0;
+        TimeStamp ts{};
+        const std::string sni = effective_sni();
+        std::wstring wsni(sni.begin(), sni.end());
+        const SECURITY_STATUS st = InitializeSecurityContextW(
+            &cred, &ctx, wsni.empty() ? nullptr : wsni.data(), flags, 0, SECURITY_NATIVE_DREP, &in_desc, 0, nullptr,
+            &out_desc, &out_flags, &ts);
+        bool sent = true;
+        if (out_buf.pvBuffer) {
+            const char* p = static_cast<const char*>(out_buf.pvBuffer);
+            for (int rem = int(out_buf.cbBuffer); rem > 0 && sent;) {
+                const int n = ::send(s, p, rem, 0);
+                sent = n > 0;
+                p += n;
+                rem -= n;
+            }
+            FreeContextBuffer(out_buf.pvBuffer);
+        }
+        if (!sent || (st != SEC_E_OK && st != SEC_I_CONTINUE_NEEDED)) {
+            log("ssl: a handshake message after the handshake failed (%#lx)", (unsigned long)st);
+            return false;
+        }
+        const size_t extra = in_bufs[1].BufferType == SECBUFFER_EXTRA ? in_bufs[1].cbBuffer : 0;
+        enc_in.erase(enc_in.begin(), enc_in.end() - ptrdiff_t(extra));
+        return true;
+    }
+
     int32_t read_tls(uint8_t* out, uint32_t cap, bool peek, uint32_t& out_res) {
         out_res = 0;
-        if (!handshake_done) {
-            out_res = kSslInvalidState;
-            return -1;
-        }
         SOCKET s = native_sock();
-        if (s == INVALID_SOCKET) {
+        if (!handshake_done || s == INVALID_SOCKET) {
             out_res = kSslInvalidState;
             return -1;
         }
         while (dec_in.empty()) {
-            if (enc_in.empty()) {
-                uint8_t tmp[16384];
-                int n = ::recv(s, reinterpret_cast<char*>(tmp), sizeof(tmp), 0);
-                if (n < 0) {
-                    if (WSAGetLastError() == WSAEWOULDBLOCK) {
-                        out_res = kSslWouldBlock;
-                        return -1;
-                    }
-                    out_res = kSslIoError;
-                    return -1;
-                }
-                if (n == 0) return 0;
-                enc_in.insert(enc_in.end(), tmp, tmp + n);
-            }
+            if (enc_in.empty() && !receive(s, out_res)) return out_res ? -1 : 0;
             SecBuffer bufs[4] = {
                 {DWORD(enc_in.size()), SECBUFFER_DATA, enc_in.data()},
                 {0, SECBUFFER_EMPTY, nullptr},
@@ -345,20 +391,9 @@ struct SslConnectionState {
                 {0, SECBUFFER_EMPTY, nullptr},
             };
             SecBufferDesc desc{SECBUFFER_VERSION, 4, bufs};
-            SECURITY_STATUS st = DecryptMessage(&ctx, &desc, 0, nullptr);
+            const SECURITY_STATUS st = DecryptMessage(&ctx, &desc, 0, nullptr);
             if (st == SEC_E_INCOMPLETE_MESSAGE) {
-                uint8_t tmp[16384];
-                int n = ::recv(s, reinterpret_cast<char*>(tmp), sizeof(tmp), 0);
-                if (n < 0) {
-                    if (WSAGetLastError() == WSAEWOULDBLOCK) {
-                        out_res = kSslWouldBlock;
-                        return -1;
-                    }
-                    out_res = kSslIoError;
-                    return -1;
-                }
-                if (n == 0) return 0;
-                enc_in.insert(enc_in.end(), tmp, tmp + n);
+                if (!receive(s, out_res)) return out_res ? -1 : 0;
                 continue;
             }
             if (st == SEC_I_CONTEXT_EXPIRED) return 0;
@@ -368,15 +403,18 @@ struct SslConnectionState {
             }
             std::vector<uint8_t> extra;
             for (int i = 1; i < 4; ++i) {
+                const uint8_t* p = static_cast<const uint8_t*>(bufs[i].pvBuffer);
                 if (bufs[i].BufferType == SECBUFFER_DATA && bufs[i].cbBuffer > 0) {
-                    const uint8_t* p = static_cast<const uint8_t*>(bufs[i].pvBuffer);
                     dec_in.insert(dec_in.end(), p, p + bufs[i].cbBuffer);
                 } else if (bufs[i].BufferType == SECBUFFER_EXTRA && bufs[i].cbBuffer > 0) {
-                    const uint8_t* p = static_cast<const uint8_t*>(bufs[i].pvBuffer);
                     extra.assign(p, p + bufs[i].cbBuffer);
                 }
             }
             enc_in = std::move(extra);
+            if (st == SEC_I_RENEGOTIATE && !late_handshake(s)) {
+                out_res = kSslIoError;
+                return -1;
+            }
         }
         const uint32_t take = std::min<uint32_t>(cap, uint32_t(dec_in.size()));
         if (take > 0 && out) {
@@ -542,6 +580,16 @@ struct SslConnectionState {
             out_res = kSslInvalidState;
             return -1;
         }
+        // A session ticket alone must not make a non-blocking read wait for what follows it.
+        ossl.SSL_ctrl(ssl, nonblocking() ? 78 /* SSL_CTRL_CLEAR_MODE */ : 33 /* SSL_CTRL_MODE */, 4 /* SSL_MODE_AUTO_RETRY */,
+                      nullptr);
+        if (nonblocking() && ossl.SSL_pending(ssl) == 0) {
+            pollfd pfd{native_sock(), POLLIN, 0};
+            if (::poll(&pfd, 1, 0) == 0) {
+                out_res = kSslWouldBlock;
+                return -1;
+            }
+        }
         const int n = peek ? ossl.SSL_peek(ssl, out, int(cap)) : ossl.SSL_read(ssl, out, int(cap));
         if (n > 0) return n;
         const int err = ossl.SSL_get_error(ssl, n);
@@ -637,14 +685,14 @@ std::shared_ptr<Service> make_ssl_connection() {
     s->cmds[10] = [conn](IpcCtx& c) {  // Read(out buffer) -> s32 bytes
         Buffer out = c.out_buf(0);
         uint32_t res = 0;
-        const int32_t n = conn->read_tls(reinterpret_cast<uint8_t*>(out.addr), uint32_t(out.size), false, res);
+        const int32_t n = conn->read_tls(reinterpret_cast<uint8_t*>(out.addr), uint32_t(out.size), false, res); { std::string d; for (int i = 0; i < n && i < 400; ++i) { char ch = char(reinterpret_cast<const char*>(out.addr)[i]); char h[8]; if (ch >= 32 && ch < 127) d += ch; else { std::snprintf(h, sizeof h, "\\%02x", (unsigned char)ch); d += h; } } log("TEMP read mode %u n=%d res=%#x %s", conn->io_mode, n, res, d.c_str()); }
         c.push<int32_t>(n);
         return res;
     };
     s->cmds[11] = [conn](IpcCtx& c) {  // Write(in buffer) -> s32 bytes
         Buffer in = c.in_buf(0);
         uint32_t res = 0;
-        const int32_t n = conn->write_tls(reinterpret_cast<const uint8_t*>(in.addr), uint32_t(in.size), res);
+        const int32_t n = conn->write_tls(reinterpret_cast<const uint8_t*>(in.addr), uint32_t(in.size), res); { std::string d; for (int i = 0; i < n && i < 400; ++i) { char ch = char(reinterpret_cast<const char*>(in.addr)[i]); char h[8]; if (ch >= 32 && ch < 127) d += ch; else { std::snprintf(h, sizeof h, "\\%02x", (unsigned char)ch); d += h; } } log("TEMP write mode %u n=%d res=%#x %s", conn->io_mode, n, res, d.c_str()); }
         c.push<int32_t>(n);
         return res;
     };

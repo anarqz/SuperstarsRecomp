@@ -1,4 +1,4 @@
-﻿// HIPC message parsing / building, sessions, domains and the service manager (sm:).
+// HIPC message parsing / building, sessions, domains and the service manager (sm:).
 #include "ipc.h"
 
 #include <mutex>
@@ -43,7 +43,11 @@ std::shared_ptr<Service> make_service(const std::string& name) {
 
 uint32_t Service::handle(IpcCtx& ctx) {
     auto it = cmds.find(ctx.cmd);
-    if (it != cmds.end()) return it->second(ctx);
+    if (it != cmds.end()) {
+        const uint32_t rc = it->second(ctx);
+        if (name.rfind("ISsl", 0) == 0) log("TEMP %s cmd %u -> %#x", name.c_str(), ctx.cmd, rc);
+        return rc;
+    }
     log("ipc: %s cmd %u not implemented (stub ok)", name.c_str(), ctx.cmd);
     return 0;
 }

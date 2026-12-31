@@ -1782,6 +1782,39 @@ void sock_freeaddrinfo(CPU& c) {
     c.x[0] = 0;
 }
 
+// GetHostByName(name[, options, count]) -> hostent*, or null. The answer is the calling thread's, until its next call.
+void sock_gethostbyname(CPU& c) {
+    const char* name = reinterpret_cast<const char*>(c.x[0]);
+    c.x[0] = 0;
+    if (!net::online_enabled() || !name || !*name) return;
+    bool is_nat = false;
+    const std::string redir = net::redirect_target_host(name, is_nat);
+    const std::string query_host = redir.empty() ? name : redir;
+    uint32_t ipv4_be = 0;
+    const bool found = net::resolve_host_ipv4(query_host, ipv4_be);
+    log("socket: GetHostByName(%s) -> %s (%#x)", name, found ? query_host.c_str() : "FAIL", ipv4_be);
+    if (!found) return;
+    if (!redir.empty()) {
+        std::lock_guard lk(net::g_net_mu);
+        net::g_sni_map[ipv4_be] = name;
+    }
+    // hostent (32 bytes), its list of one address, an empty list of aliases, the address, the name.
+    constexpr uint64_t kSize = 512, kName = 64;
+    thread_local uint64_t ent = 0;
+    if (!ent) ent = kernel_alloc(kSize, 16);
+    if (!ent) return;
+    std::memset(reinterpret_cast<void*>(ent), 0, kSize);
+    std::strncpy(reinterpret_cast<char*>(ent + kName), name, kSize - kName - 1);
+    st<uint64_t>(ent + 0x00, ent + kName);  // h_name
+    st<uint64_t>(ent + 0x08, ent + 0x30);   // h_aliases
+    st<int32_t>(ent + 0x10, net::kNxAfInet);
+    st<int32_t>(ent + 0x14, 4);             // h_length
+    st<uint64_t>(ent + 0x18, ent + 0x20);   // h_addr_list
+    st<uint64_t>(ent + 0x20, ent + 0x38);
+    st<uint32_t>(ent + 0x38, ipv4_be);
+    c.x[0] = ent;
+}
+
 void sock_last_errno(CPU& c) { c.x[0] = uint64_t(net::g_last_errno); }
 
 void sock_gai_strerror(CPU& c) {
@@ -1907,11 +1940,15 @@ NX_HLE("_ZN2nn6socket8ShutdownEiNS0_14ShutdownMethodE", sock_shutdown);
 NX_HLE("_ZN2nn6socket8ShutdownEii", sock_shutdown);
 NX_HLE("_ZN2nn6socket10GetSockOptEiNS0_5LevelENS0_6OptionEPvPj", minus_one);
 NX_HLE("_ZN2nn6socket10SetSockOptEiNS0_5LevelENS0_6OptionEPKvj", sock_setsockopt);
+NX_HLE("_ZN2nn6socket10GetSockOptEiiiPvPj", sock_getsockopt);
+NX_HLE("_ZN2nn6socket10SetSockOptEiiiPKvj", sock_setsockopt);
+NX_HLE("_ZN2nn6socket11GetSockNameEiP8sockaddrPj", sock_getsockname);
+NX_HLE("_ZN2nn6socket6AcceptEiP8sockaddrPj", minus_one);
 NX_HLE("_ZN2nn6socket12GetLastErrorEv", sock_last_errno);
 NX_HLE("_ZN2nn6socket12GetLastErrnoEv", sock_last_errno);
 NX_HLE("_ZN2nn6socket11GAIStrErrorENS0_7AiErrnoE", sock_gai_strerror);
 NX_HLE("_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_", sock_getaddrinfo_cpp);
-NX_HLE("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", sock_getaddrinfo_cpp);
+NX_HLE("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", sock_getaddrinfo_c);  // ::addrinfo, the C layout
 NX_HLE("_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE", sock_freeaddrinfo);
 NX_HLE("_ZN2nn6socket12FreeAddrInfoEP8addrinfo", sock_freeaddrinfo);
 NX_HLE("_ZN2nn6socket8InetNtopEiPKvPcj", sock_inet_ntop);
@@ -1942,6 +1979,8 @@ NX_HLE("nnsocketSetLastErrno", sock_set_last_errno);
 NX_HLE("nnsocketGAIStrError", sock_gai_strerror);
 NX_HLE("nnsocketGetAddrInfo", sock_getaddrinfo_c);
 NX_HLE("nnsocketFreeAddrInfo", sock_freeaddrinfo);
+NX_HLE("nnsocketGetHostByName", sock_gethostbyname);
+NX_HLE("nnsocketGetHostByNameWithOptions", sock_gethostbyname);
 NX_HLE("nnsocketGetPeerName", sock_getpeername);
 NX_HLE("nnsocketGetSockName", sock_getsockname);
 NX_HLE("nnsocketInetHtonl", htonl_);
